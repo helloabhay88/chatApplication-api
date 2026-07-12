@@ -9,10 +9,22 @@ import cloudinary from '../cloudinary.js';
 
 const attachmentStorage = new CloudinaryStorage({
     cloudinary: cloudinary,
-    params: {
-        folder: 'chatApplication_attachments',
-        resource_type: 'auto',
-        public_id: (req, file) => `${Date.now()}-${file.originalname.split('.')[0]}`,
+    params: async (req, file) => {
+        let resource_type = 'auto';
+        let public_id = `${Date.now()}-${file.originalname.split('.')[0]}`;
+        
+        // Force non-images (like PDFs) to be uploaded as raw to bypass Cloudinary's PDF blocking
+        if (!file.mimetype.startsWith('image/') && !file.mimetype.startsWith('video/')) {
+            resource_type = 'raw';
+            // Raw files require the extension in the public_id
+            public_id = `${Date.now()}-${file.originalname}`;
+        }
+        
+        return {
+            folder: 'chatApplication_attachments',
+            resource_type: resource_type,
+            public_id: public_id,
+        };
     },
 });
 const uploadAttachment = multer({ storage: attachmentStorage });
@@ -51,7 +63,7 @@ router.post('/send/:receiverId', verifyUser, async (req, res) => {
     try {
         const { receiverId } = req.params;
         const senderId = req.user._id;
-        const { content, messageType, fileUrl, fileName } = req.body;
+        const { content, messageType, fileUrl, fileName, publicId } = req.body;
         
         let conversation = await Conversation.findOne({
             participants: { $all: [senderId, receiverId] }
@@ -70,6 +82,7 @@ router.post('/send/:receiverId', verifyUser, async (req, res) => {
             content: content,
             messageType: messageType || 'text',
             fileUrl: fileUrl,
+            publicId: publicId,
             fileName: fileName,
             createdAt: new Date()
         });
@@ -96,7 +109,8 @@ router.post('/upload', verifyUser, uploadAttachment.single('file'), (req, res) =
         }
         return res.status(200).json({
             message: "success",
-            url: req.file.filename,
+            url: req.file.path,
+            publicId: req.file.filename,
             name: req.file.originalname,
             type: req.file.mimetype.startsWith('image') ? 'image' : 'file'
         });
@@ -119,11 +133,19 @@ router.delete('/delete/:messageId', verifyUser, async (req, res) => {
             return res.status(403).json({ message: "Unauthorized to delete this message" });
         }
 
-        // If the message has fileUrl, call await cloudinary.uploader.destroy(message.fileUrl, { resource_type: message.messageType === 'image' ? 'image' : 'raw' }) to remove it from Cloudinary
-        if (message.fileUrl) {
-            await cloudinary.uploader.destroy(message.fileUrl, {
-                resource_type: message.messageType === 'image' ? 'image' : 'raw'
-            });
+        const idToDelete = message.publicId || (!message.fileUrl?.startsWith('http') ? message.fileUrl : null);
+        if (idToDelete) {
+            try {
+                // Try deleting as 'image' first, because Cloudinary 'auto' stores PDFs and images under 'image' resource_type
+                let result = await cloudinary.uploader.destroy(idToDelete, { resource_type: 'image' });
+                
+                // If it wasn't found as an image (e.g. zip or txt files), try deleting as 'raw'
+                if (result.result !== 'ok') {
+                    await cloudinary.uploader.destroy(idToDelete, { resource_type: 'raw' });
+                }
+            } catch (err) {
+                console.error("Cloudinary deletion error:", err);
+            }
         }
 
         // Delete the message from MongoDB

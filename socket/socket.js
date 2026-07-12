@@ -97,7 +97,7 @@ io.on('connection', (socket) => {
         }
     });
 
-    socket.on('sendMessage', async ({ senderId, receiverId, content, messageType, fileUrl, fileName }, callback) => {
+    socket.on('sendMessage', async ({ senderId, receiverId, content, messageType, fileUrl, fileName, publicId }, callback) => {
         try {
             let conversation = await Conversation.findOne({
                 participants: { $all: [senderId, receiverId] }
@@ -117,6 +117,7 @@ io.on('connection', (socket) => {
                 messageType: messageType || 'text',
                 fileUrl: fileUrl,
                 fileName: fileName,
+                publicId: publicId,
                 createdAt: new Date()
             });
             
@@ -142,15 +143,18 @@ io.on('connection', (socket) => {
             console.log(`--> [Socket] Forwarding callUser to socket ${receiverSocketId}`);
             io.to(receiverSocketId).emit("callUser", { signal: signalData, from, name, callType });
         } else {
-            console.log(`--> [Socket] ERROR: Receiver ${userToCall} is not online.`);
+            console.log(`--> [Socket] ERROR: callUser failed. Receiver ${userToCall} is not in onlineUsers map! Available keys:`, Object.keys(onlineUsers));
         }
     });
 
     socket.on('answerCall', (data) => {
-        console.log(`--> [Socket] answerCall received. To: ${data.to}`);
+        console.log(`--> [Socket] answerCall received. From someone, To: ${data.to}`);
         const callerSocketId = onlineUsers[data.to];
         if (callerSocketId) {
+            console.log(`--> [Socket] Forwarding callAccepted to socket ${callerSocketId}`);
             io.to(callerSocketId).emit("callAccepted", data.signal);
+        } else {
+            console.log(`--> [Socket] ERROR: answerCall failed. Caller ${data.to} is not in onlineUsers map! Available keys:`, Object.keys(onlineUsers));
         }
     });
 

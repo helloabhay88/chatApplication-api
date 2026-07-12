@@ -6,6 +6,7 @@ const messageSchema=new mongoose.Schema({
     content:{type:String,required:false},
     messageType: { type: String, enum: ['text', 'image', 'file'], default: 'text' },
     fileUrl: { type: String },
+    publicId: { type: String },
     fileName: { type: String },
     seen: {type:Boolean,default:false}
 },{
