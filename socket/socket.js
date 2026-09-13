@@ -1,6 +1,7 @@
 import { Server } from 'socket.io'
 import http from 'http'
 import express from 'express'
+import jwt from 'jsonwebtoken'
 import Message from '../models/Message.js'
 import Conversation from '../models/Conversation.js'
 
@@ -16,53 +17,76 @@ const io = new Server(server, {
     }
 })
 
+// Middleware to authenticate socket connection using JWT token
+io.use((socket, next) => {
+    const token = socket.handshake.auth?.token || socket.handshake.headers?.authorization?.split(' ')[1];
+    if (token) {
+        try {
+            const decoded = jwt.verify(token, process.env.JWT_KEY);
+            socket.userId = decoded.id;
+        } catch (err) {
+            console.error("Socket authentication error:", err.message);
+        }
+    }
+    next();
+});
+
 export const GetReceiverSocketId = (receiverId) => {
     return onlineUsers[receiverId]
 }
 
 io.on('connection', (socket) => {
-    //console.log("user joined", socket.id);
+    // If authenticated via token, automatically register online status
+    if (socket.userId) {
+        onlineUsers[socket.userId] = socket.id;
+        io.emit('onlineUsers', Object.keys(onlineUsers));
+    }
 
     socket.on('join', (receiverId) => {
-        onlineUsers[receiverId] = socket.id;
-        //console.log("Receiver id ", receiverId, " socket id ", socket.id);
+        const activeUserId = socket.userId || receiverId;
+        onlineUsers[activeUserId] = socket.id;
 
         io.emit('onlineUsers', Object.keys(onlineUsers));
     });
 
     // New handlers for visibility online/offline status
     socket.on('user-online', (userId) => {
-        onlineUsers[userId] = socket.id;
+        const activeUserId = socket.userId || userId;
+        onlineUsers[activeUserId] = socket.id;
         io.emit('onlineUsers', Object.keys(onlineUsers));
         //console.log(`User ${userId} is online`);
     });
 
     socket.on('user-offline', (userId) => {
-        if (onlineUsers[userId] === socket.id) {
-            delete onlineUsers[userId];
+        const activeUserId = socket.userId || userId;
+        if (onlineUsers[activeUserId] === socket.id) {
+            delete onlineUsers[activeUserId];
             io.emit('onlineUsers', Object.keys(onlineUsers));
             //console.log(`User ${userId} is offline`);
         }
     });
 
     socket.on('typing', ({ senderId, receiverId }) => {
+        const actualSenderId = socket.userId || senderId;
         const receiverSocketId = onlineUsers[receiverId];
         if (receiverSocketId) {
-            io.to(receiverSocketId).emit('userTyping', { senderId });
+            io.to(receiverSocketId).emit('userTyping', { senderId: actualSenderId });
         }
     });
 
     socket.on('stopTyping', ({ senderId, receiverId }) => {
+        const actualSenderId = socket.userId || senderId;
         const receiverSocketId = onlineUsers[receiverId];
         if (receiverSocketId) {
-            io.to(receiverSocketId).emit('userStopTyping', { senderId });
+            io.to(receiverSocketId).emit('userStopTyping', { senderId: actualSenderId });
         }
     });
 
     socket.on('heartbeat', (userId) => {
-        lastHeartbeat[userId] = Date.now();
-        if (!onlineUsers[userId]) {
-            onlineUsers[userId] = socket.id;
+        const activeUserId = socket.userId || userId;
+        lastHeartbeat[activeUserId] = Date.now();
+        if (!onlineUsers[activeUserId]) {
+            onlineUsers[activeUserId] = socket.id;
             io.emit('onlineUsers', Object.keys(onlineUsers));
         }
     });
@@ -79,8 +103,9 @@ io.on('connection', (socket) => {
 
     socket.on('markMessagesSeen', async ({ senderId, receiverId }) => {
         try {
+            const actualSenderId = socket.userId || senderId;
             const conversation = await Conversation.findOne({
-                participants: { $all: [senderId, receiverId] }
+                participants: { $all: [actualSenderId, receiverId] }
             });
             if (conversation) {
                 await Message.updateMany(
@@ -89,7 +114,7 @@ io.on('connection', (socket) => {
                 );
                 // Optionally notify the sender that their messages were seen
                 if (onlineUsers[receiverId]) {
-                    io.to(onlineUsers[receiverId]).emit('messagesSeenBulk', { seenBy: senderId });
+                    io.to(onlineUsers[receiverId]).emit('messagesSeenBulk', { seenBy: actualSenderId });
                 }
             }
         } catch (error) {
@@ -99,20 +124,23 @@ io.on('connection', (socket) => {
 
     socket.on('sendMessage', async ({ senderId, receiverId, content, messageType, fileUrl, fileName, publicId }, callback) => {
         try {
+            // Force senderId to be the authenticated socket user ID if present
+            const actualSenderId = socket.userId || senderId;
+
             let conversation = await Conversation.findOne({
-                participants: { $all: [senderId, receiverId] }
+                participants: { $all: [actualSenderId, receiverId] }
             });
             
             if (!conversation) {
                 conversation = await Conversation({
-                    participants: [senderId, receiverId]
+                    participants: [actualSenderId, receiverId]
                 });
                 await conversation.save();
             }
             
             const newMessage = new Message({
                 conversationId: conversation._id,
-                sender: senderId,
+                sender: actualSenderId,
                 content: content,
                 messageType: messageType || 'text',
                 fileUrl: fileUrl,
@@ -137,24 +165,25 @@ io.on('connection', (socket) => {
 
     // WebRTC Signaling Events
     socket.on('callUser', ({ userToCall, signalData, from, name, callType }) => {
-        console.log(`--> [Socket] callUser received. From: ${from}, To: ${userToCall}, Type: ${callType}`);
+        const actualFrom = socket.userId || from;
+        console.log(`--> [Socket] callUser received. From: ${actualFrom}, To: ${userToCall}, Type: ${callType}`);
         const receiverSocketId = onlineUsers[userToCall];
         if (receiverSocketId) {
             console.log(`--> [Socket] Forwarding callUser to socket ${receiverSocketId}`);
-            io.to(receiverSocketId).emit("callUser", { signal: signalData, from, name, callType });
+            io.to(receiverSocketId).emit("callUser", { signal: signalData, from: actualFrom, name, callType });
         } else {
-            console.log(`--> [Socket] ERROR: callUser failed. Receiver ${userToCall} is not in onlineUsers map! Available keys:`, Object.keys(onlineUsers));
+            console.log(`--> [Socket] ERROR: callUser failed. Receiver ${userToCall} is unavailable.`);
         }
     });
 
     socket.on('answerCall', (data) => {
-        console.log(`--> [Socket] answerCall received. From someone, To: ${data.to}`);
+        console.log(`--> [Socket] answerCall received. To: ${data.to}`);
         const callerSocketId = onlineUsers[data.to];
         if (callerSocketId) {
             console.log(`--> [Socket] Forwarding callAccepted to socket ${callerSocketId}`);
             io.to(callerSocketId).emit("callAccepted", data.signal);
         } else {
-            console.log(`--> [Socket] ERROR: answerCall failed. Caller ${data.to} is not in onlineUsers map! Available keys:`, Object.keys(onlineUsers));
+            console.log(`--> [Socket] ERROR: answerCall failed. Caller ${data.to} is unavailable.`);
         }
     });
 
@@ -173,6 +202,5 @@ io.on('connection', (socket) => {
         }
     });
 });
-
 
 export { app, server, io }
