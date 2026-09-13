@@ -58,27 +58,66 @@ async function Register(req, res) {
 
 }
 
+const failedAttemptsMap = new Map();
+
+function handleFailedAttempt(key) {
+    const now = Date.now();
+    const record = failedAttemptsMap.get(key) || { count: 0, lockoutUntil: null };
+
+    if (record.lockoutUntil && record.lockoutUntil <= now) {
+        record.count = 0;
+        record.lockoutUntil = null;
+    }
+
+    record.count += 1;
+    if (record.count >= 3) {
+        record.lockoutUntil = now + 60 * 1000; // Lockout for 1 minute (60,000ms)
+    }
+    failedAttemptsMap.set(key, record);
+}
+
 async function Login(req, res) {
     try {
-        let { email, password } = req.body
-        email=email.trim().toLowerCase();
-        const userExist = await userModel.findOne({ email })
+        let { email, password } = req.body;
+        email = email ? email.trim().toLowerCase() : "";
+        const clientIp = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress;
+        const attemptKey = `${clientIp}_${email}`;
+
+        const now = Date.now();
+        const record = failedAttemptsMap.get(attemptKey);
+
+        if (record && record.lockoutUntil && record.lockoutUntil > now) {
+            const secondsLeft = Math.ceil((record.lockoutUntil - now) / 1000);
+            return res.status(429).json({
+                message: `Too many failed login attempts. Please try again in ${secondsLeft} seconds.`
+            });
+        }
+
+        const userExist = await userModel.findOne({ email });
         if (!userExist) {
-            return res.status(400).json({ message: "Email or Password is incorrect" })
+            handleFailedAttempt(attemptKey);
+            return res.status(400).json({ message: "Email or Password is incorrect" });
         }
-        const matchPassword = await bcrypt.compare(password, userExist.password)
+
+        const matchPassword = await bcrypt.compare(password, userExist.password);
         if (!matchPassword) {
-            return res.status(400).json({ message: "Invalid password" })
+            handleFailedAttempt(attemptKey);
+            return res.status(400).json({ message: "Invalid password" });
         }
+
+        // Reset failed attempt count on successful login
+        failedAttemptsMap.delete(attemptKey);
+
         const token = jwt.sign({ id: userExist._id }, process.env.JWT_KEY, {
             expiresIn: '24h'
-        })
-        return res.status(200).json({ message: "success", token, user: { id: userExist._id, email: userExist.email, name: userExist.name } })
+        });
+        return res.status(200).json({ message: "success", token, user: { id: userExist._id, email: userExist.email, name: userExist.name } });
     } catch (error) {
-        return res.status(500).json({ message: "error" + error })
+        return res.status(500).json({ message: "error" + error });
     }
 
 }
+
 
 async function forgotPassword(req, res) {
   try {

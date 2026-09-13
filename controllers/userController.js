@@ -5,7 +5,7 @@ import Conversation from "../models/Conversation.js"
 const users = async (req, res) => {
     try {
         const loginUser = req.user._id
-        const allUser = await userModel.find({_id:{$ne:loginUser}}).select('-password').lean()
+        const allUser = await userModel.find({_id:{$ne:loginUser}}).select('_id name image').lean()
         
         const usersWithUnreadCount = await Promise.all(allUser.map(async (user) => {
             const conversation = await Conversation.findOne({
