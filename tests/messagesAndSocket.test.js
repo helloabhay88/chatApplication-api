@@ -1,0 +1,114 @@
+import request from 'supertest';
+import { io as Client } from 'socket.io-client';
+import { app, server } from '../index.js';
+import { io } from '../socket/socket.js';
+import { setupTestDB, clearTestDB, teardownTestDB } from './setup.js';
+
+let baseUrl;
+
+beforeAll(async () => {
+  await setupTestDB();
+  await new Promise((resolve) => {
+    server.listen(0, () => {
+      const { port } = server.address();
+      baseUrl = `http://localhost:${port}`;
+      resolve();
+    });
+  });
+});
+
+afterEach(async () => {
+  await clearTestDB();
+});
+
+afterAll(async () => {
+  await new Promise((resolve) => io.close(resolve));
+  await teardownTestDB();
+});
+
+async function registerAndLogin(name, email, password = 'password123') {
+  await request(app).post('/chat/user/register').send({ name, email, password });
+  const res = await request(app).post('/chat/user').send({ email, password });
+  return {
+    token: res.body.token,
+    userId: res.body.user.id,
+  };
+}
+
+describe('Messages API & Socket.IO Real-Time Events', () => {
+  test('send, paginate, and enforce ownership on message deletion', async () => {
+    const alice = await registerAndLogin('Alice', 'alice@msg.com');
+    const bob = await registerAndLogin('Bob', 'bob@msg.com');
+
+    // Alice sends 3 messages to Bob
+    const sentIds = [];
+    for (let i = 1; i <= 3; i++) {
+      const res = await request(app)
+        .post(`/chat/message/send/${bob.userId}`)
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({ content: `Message ${i}` });
+      expect(res.status).toBe(200);
+      sentIds.push(res.body._id);
+    }
+
+    // Read with limit=2 should return the latest 2 in chronological order
+    const readRes = await request(app)
+      .get(`/chat/message/read/${bob.userId}?skip=0&limit=2`)
+      .set('Authorization', `Bearer ${alice.token}`);
+    expect(readRes.status).toBe(200);
+    expect(readRes.body.map((m) => m.content)).toEqual(['Message 2', 'Message 3']);
+
+    // Bob cannot delete Alice's message (403 Forbidden)
+    const forbiddenRes = await request(app)
+      .delete(`/chat/message/delete/${sentIds[0]}`)
+      .set('Authorization', `Bearer ${bob.token}`);
+    expect(forbiddenRes.status).toBe(403);
+
+    // Alice can delete her own message
+    const deleteRes = await request(app)
+      .delete(`/chat/message/delete/${sentIds[0]}`)
+      .set('Authorization', `Bearer ${alice.token}`);
+    expect(deleteRes.status).toBe(200);
+  });
+
+  test('Socket.IO delivers sendMessage and typing events to authenticated recipient', async () => {
+    const alice = await registerAndLogin('Alice', 'alice@socket.com');
+    const bob = await registerAndLogin('Bob', 'bob@socket.com');
+
+    const aliceSocket = Client(baseUrl, { auth: { token: alice.token } });
+    const bobSocket = Client(baseUrl, { auth: { token: bob.token } });
+
+    await Promise.all([
+      new Promise((res) => aliceSocket.on('connect', res)),
+      new Promise((res) => bobSocket.on('connect', res)),
+    ]);
+
+    try {
+      const typingPromise = new Promise((resolve) => {
+        bobSocket.on('userTyping', (data) => resolve(data));
+      });
+      aliceSocket.emit('typing', { receiverId: bob.userId });
+      const typingData = await typingPromise;
+      expect(typingData.senderId).toBe(alice.userId);
+
+      const messagePromise = new Promise((resolve) => {
+        bobSocket.on('newMessage', (msg) => resolve(msg));
+      });
+      const ack = await new Promise((resolve) => {
+        aliceSocket.emit(
+          'sendMessage',
+          { receiverId: bob.userId, content: 'Hello over WebSocket!' },
+          resolve
+        );
+      });
+
+      expect(ack.success).toBe(true);
+      const received = await messagePromise;
+      expect(received.content).toBe('Hello over WebSocket!');
+      expect(received.sender).toBe(alice.userId);
+    } finally {
+      aliceSocket.disconnect();
+      bobSocket.disconnect();
+    }
+  });
+});

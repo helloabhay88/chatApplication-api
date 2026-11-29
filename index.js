@@ -21,7 +21,11 @@ app.use('/chat/message',messageRouter)
 app.use('/forgot-password',authRouter)
 app.use('/reset-password',authRouter)
 
-server.listen(process.env.PORT,()=>{
+if (process.env.NODE_ENV !== 'test') {
+  server.listen(process.env.PORT, () => {
     connect()
     console.log(`server is running on PORT ${process.env.PORT}`)
-})
+  })
+}
+
+export { app, server }
