@@ -13,6 +13,11 @@ const messageSchema=new mongoose.Schema({
     timestamps:true
 })
 
+// Compound index for fast chat history & cursor-based pagination
+messageSchema.index({ conversationId: 1, createdAt: -1 })
+// Compound index for fast unread message counts and markMessagesSeen updates
+messageSchema.index({ conversationId: 1, sender: 1, seen: 1 })
+
 const Message=mongoose.model('Message',messageSchema)
 
 export default Message
