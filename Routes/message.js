@@ -2,7 +2,7 @@ import express from 'express'
 import verifyUser from '../middleware/verifyUser.js'
 import Conversation from '../models/Conversation.js'
 import Message from '../models/Message.js'
-import { GetReceiverSocketId,io } from '../socket/socket.js'
+import { io } from '../socket/socket.js'
 import multer from 'multer';
 import { CloudinaryStorage } from 'multer-storage-cloudinary';
 import cloudinary from '../cloudinary.js';
@@ -92,10 +92,8 @@ router.post('/send/:receiverId', verifyUser, async (req, res) => {
             fileName: fileName,
             createdAt: new Date()
         });
-          const receiverSocketId = GetReceiverSocketId(receiverId);
-        if (receiverSocketId) {
-            //console.log("Receiver socket ID found: ", receiverSocketId);
-            io.to(receiverSocketId).emit('newMessage', newMessage);
+        if (receiverId) {
+            io.to(String(receiverId)).emit('newMessage', newMessage);
         }
         await newMessage.save();
         
@@ -164,10 +162,7 @@ router.delete('/delete/:messageId', verifyUser, async (req, res) => {
                 id => id.toString() !== req.user._id.toString()
             );
             if (recipientId) {
-                const receiverSocketId = GetReceiverSocketId(recipientId);
-                if (receiverSocketId) {
-                    io.to(receiverSocketId).emit('messageDeleted', { messageId });
-                }
+                io.to(String(recipientId)).emit('messageDeleted', { messageId });
             }
         }
 

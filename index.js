@@ -5,7 +5,7 @@ import dotenv from 'dotenv';
 import authRouter from './Routes/auth.js'
 import userRouter from './Routes/user.js'
 import messageRouter from './Routes/message.js'
-import { app,server } from './socket/socket.js';
+import { app, server, initRedisAdapter } from './socket/socket.js';
 dotenv.config();
 app.use(cors({
   origin: ['https://socketmate.vercel.app','http://localhost:5173'],
@@ -22,9 +22,11 @@ app.use('/forgot-password',authRouter)
 app.use('/reset-password',authRouter)
 
 if (process.env.NODE_ENV !== 'test') {
-  server.listen(process.env.PORT, () => {
-    connect()
-    console.log(`server is running on PORT ${process.env.PORT}`)
+  initRedisAdapter().then(() => {
+    server.listen(process.env.PORT, () => {
+      connect()
+      console.log(`server is running on PORT ${process.env.PORT}`)
+    })
   })
 }
 

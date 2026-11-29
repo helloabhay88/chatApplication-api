@@ -312,3 +312,11 @@ The server uses Socket.io to manage live message delivery, online visibility sta
 *   **Backend (`chatServer/Routes/message.js`)**: Updated `GET /chat/message/read/:receiverId` to accept `?before=<ISO timestamp>&limit=<number>` (`createdAt < beforeDate`), falling back to `skip` only when `before` is omitted.
 *   **Frontend (`chatFront/src/pages/Chat.jsx`)**: Updated `fetchMessages` and `IntersectionObserver` infinite scroll to pass the oldest visible message's `createdAt` timestamp as the `before` cursor instead of `skip`/`page`, preventing duplicate messages when new messages arrive live.
 *   **Tests (`chatServer/tests/messagesAndSocket.test.js`)**: Added integration test verifying cursor-based pagination returns older messages with zero duplicates even when new messages arrive mid-scroll.
+
+
+### Redis Adapter & Shared Presence (`chatServer`)
+*   **Packages**: Added `redis` and `@socket.io/redis-adapter` to `chatServer/package.json`.
+*   **Horizontal Scaling (`chatServer/socket/socket.js` & `chatServer/index.js`)**:
+    *   Added `initRedisAdapter()` to connect Socket.IO to Redis Pub/Sub when `process.env.REDIS_URL` is configured, with automatic fallback to the in-memory adapter when `REDIS_URL` is omitted or unavailable.
+    *   Switched socket delivery (`newMessage`, `userTyping`, `userStopTyping`, `messagesSeenBulk`, `messageDeleted`, and WebRTC signaling events) from local `socket.id` lookups to user-specific Socket.IO rooms (`socket.join(String(userId))` + `io.to(String(receiverId)).emit(...)`) so events route across multiple server instances.
+    *   Backed `onlineUsers` (`socketmate:online_users` Redis Set) and `heartbeats` (`socketmate:heartbeats` Redis Hash) with Redis when connected, while keeping an in-memory fallback.
