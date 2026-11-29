@@ -7,6 +7,14 @@ import { CloudinaryStorage } from 'multer-storage-cloudinary'
 import cloudinary from "../cloudinary.js"
 import nodemailer from 'nodemailer'
 import SibApiV3Sdk from 'sib-api-v3-sdk';
+import RefreshToken from "../models/RefreshToken.js";
+import {
+    signAccessToken,
+    generateRefreshToken,
+    setAuthCookies,
+    clearAuthCookies,
+    REFRESH_TOKEN_MAX_AGE_MS,
+} from "../utils/authTokens.js";
 
 // const storage = multer.diskStorage({
 //     destination: (req, res, cb) => {
@@ -108,10 +116,20 @@ async function Login(req, res) {
         // Reset failed attempt count on successful login
         failedAttemptsMap.delete(attemptKey);
 
-        const token = jwt.sign({ id: userExist._id }, process.env.JWT_KEY, {
-            expiresIn: '24h'
+        const accessToken = signAccessToken(userExist._id);
+        const refreshToken = generateRefreshToken();
+        await RefreshToken.create({
+            userId: userExist._id,
+            token: refreshToken,
+            expiresAt: new Date(Date.now() + REFRESH_TOKEN_MAX_AGE_MS),
         });
-        return res.status(200).json({ message: "success", token, user: { id: userExist._id, email: userExist.email, name: userExist.name } });
+
+        setAuthCookies(res, accessToken, refreshToken);
+        return res.status(200).json({
+            message: "success",
+            token: accessToken,
+            user: { id: userExist._id, email: userExist.email, name: userExist.name },
+        });
     } catch (error) {
         return res.status(500).json({ message: "error" + error });
     }
@@ -319,4 +337,50 @@ const verify = (req, res) => {
     return res.status(200).json({ message: 'success', user: req.user })
 }
 
-export { Register, Login, verify, forgotPassword, resetPassword, changePassword, getCurrentUser, updateProfile }
+const refreshAccessToken = async (req, res) => {
+    try {
+        const refreshToken = req.cookies?.refreshToken;
+        if (!refreshToken) {
+            return res.status(401).json({ message: "Missing refresh token" });
+        }
+
+        const stored = await RefreshToken.findOne({ token: refreshToken });
+        if (!stored || stored.expiresAt <= new Date()) {
+            if (stored) await RefreshToken.deleteOne({ _id: stored._id });
+            clearAuthCookies(res);
+            return res.status(401).json({ message: "Invalid or expired refresh token" });
+        }
+
+        // Rotate refresh token and issue a fresh short-lived access token
+        await RefreshToken.deleteOne({ _id: stored._id });
+        const newAccessToken = signAccessToken(stored.userId);
+        const newRefreshToken = generateRefreshToken();
+        await RefreshToken.create({
+            userId: stored.userId,
+            token: newRefreshToken,
+            expiresAt: new Date(Date.now() + REFRESH_TOKEN_MAX_AGE_MS),
+        });
+
+        setAuthCookies(res, newAccessToken, newRefreshToken);
+        return res.status(200).json({ message: "success" });
+    } catch (error) {
+        console.error("Error in refreshAccessToken:", error);
+        return res.status(500).json({ message: "Server error" });
+    }
+};
+
+const logoutUser = async (req, res) => {
+    try {
+        const refreshToken = req.cookies?.refreshToken;
+        if (refreshToken) {
+            await RefreshToken.deleteOne({ token: refreshToken });
+        }
+        clearAuthCookies(res);
+        return res.status(200).json({ message: "success" });
+    } catch (error) {
+        console.error("Error in logoutUser:", error);
+        return res.status(500).json({ message: "Server error" });
+    }
+};
+
+export { Register, Login, verify, refreshAccessToken, logoutUser, forgotPassword, resetPassword, changePassword, getCurrentUser, updateProfile }

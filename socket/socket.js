@@ -6,6 +6,8 @@ import { createClient } from 'redis'
 import { createAdapter } from '@socket.io/redis-adapter'
 import Message from '../models/Message.js'
 import Conversation from '../models/Conversation.js'
+import { ALLOWED_ORIGINS } from '../config/cors.js'
+import { parseCookieHeader } from '../utils/authTokens.js'
 
 const app = express()
 const onlineUsers = {}
@@ -18,8 +20,9 @@ const HEARTBEAT_HASH_KEY = 'socketmate:heartbeats';
 
 const io = new Server(server, {
     cors: {
-        origin: '*',
+        origin: ALLOWED_ORIGINS,
         methods: ['GET', 'POST'],
+        credentials: true,
     }
 })
 
@@ -99,18 +102,24 @@ async function broadcastOnlineUsers() {
     io.emit('onlineUsers', users);
 }
 
-// Middleware to authenticate socket connection using JWT token
+// Middleware to strictly authenticate socket connections using httpOnly cookie or JWT token
 io.use((socket, next) => {
-    const token = socket.handshake.auth?.token || socket.handshake.headers?.authorization?.split(' ')[1];
-    if (token) {
-        try {
-            const decoded = jwt.verify(token, process.env.JWT_KEY);
-            socket.userId = decoded.id;
-        } catch (err) {
-            console.error("Socket authentication error:", err.message);
-        }
+    const cookies = parseCookieHeader(socket.handshake.headers?.cookie);
+    const token =
+        cookies.accessToken ||
+        socket.handshake.auth?.token ||
+        socket.handshake.headers?.authorization?.split(' ')[1];
+    if (!token) {
+        return next(new Error('Unauthorized'));
     }
-    next();
+    try {
+        const decoded = jwt.verify(token, process.env.JWT_KEY);
+        socket.userId = String(decoded.id);
+        return next();
+    } catch (err) {
+        console.error("Socket authentication error:", err.message);
+        return next(new Error('Unauthorized'));
+    }
 });
 
 export const GetReceiverSocketId = (receiverId) => {
@@ -118,90 +127,63 @@ export const GetReceiverSocketId = (receiverId) => {
 }
 
 io.on('connection', (socket) => {
-    // Join a user-specific room so io.to(userId) works across multiple server instances via Redis
-    if (socket.userId) {
-        socket.join(String(socket.userId));
-        markUserOnline(socket.userId, socket.id).then(broadcastOnlineUsers);
-    }
+    const activeUserId = socket.userId;
+    socket.join(activeUserId);
+    markUserOnline(activeUserId, socket.id).then(broadcastOnlineUsers);
 
-    socket.on('join', (receiverId) => {
-        const activeUserId = socket.userId || receiverId;
-        if (activeUserId) {
-            socket.join(String(activeUserId));
-            markUserOnline(activeUserId, socket.id).then(broadcastOnlineUsers);
-        }
+    socket.on('join', () => {
+        socket.join(activeUserId);
+        markUserOnline(activeUserId, socket.id).then(broadcastOnlineUsers);
     });
 
     // Handlers for visibility online/offline status
-    socket.on('user-online', (userId) => {
-        const activeUserId = socket.userId || userId;
-        if (activeUserId) {
-            socket.join(String(activeUserId));
-            markUserOnline(activeUserId, socket.id).then(broadcastOnlineUsers);
-        }
+    socket.on('user-online', () => {
+        socket.join(activeUserId);
+        markUserOnline(activeUserId, socket.id).then(broadcastOnlineUsers);
     });
 
-    socket.on('user-offline', (userId) => {
-        const activeUserId = socket.userId || userId;
-        if (activeUserId) {
-            socket.leave(String(activeUserId));
-            markUserOffline(activeUserId, socket.id).then(broadcastOnlineUsers);
-        }
+    socket.on('user-offline', () => {
+        socket.leave(activeUserId);
+        markUserOffline(activeUserId, socket.id).then(broadcastOnlineUsers);
     });
 
-    socket.on('typing', ({ senderId, receiverId }) => {
-        const actualSenderId = socket.userId || senderId;
+    socket.on('typing', ({ receiverId }) => {
         if (receiverId) {
-            io.to(String(receiverId)).emit('userTyping', { senderId: actualSenderId });
+            io.to(String(receiverId)).emit('userTyping', { senderId: activeUserId });
         }
     });
 
-    socket.on('stopTyping', ({ senderId, receiverId }) => {
-        const actualSenderId = socket.userId || senderId;
+    socket.on('stopTyping', ({ receiverId }) => {
         if (receiverId) {
-            io.to(String(receiverId)).emit('userStopTyping', { senderId: actualSenderId });
+            io.to(String(receiverId)).emit('userStopTyping', { senderId: activeUserId });
         }
     });
 
-    socket.on('heartbeat', async (userId) => {
-        const activeUserId = socket.userId || userId;
-        if (!activeUserId) return;
+    socket.on('heartbeat', async () => {
         const now = Date.now();
         lastHeartbeat[activeUserId] = now;
         if (redisClient?.isOpen) {
             try {
-                await redisClient.hSet(HEARTBEAT_HASH_KEY, String(activeUserId), String(now));
+                await redisClient.hSet(HEARTBEAT_HASH_KEY, activeUserId, String(now));
             } catch (err) {
                 console.error('Redis heartbeat error:', err.message);
             }
         }
         if (!onlineUsers[activeUserId]) {
-            socket.join(String(activeUserId));
+            socket.join(activeUserId);
             await markUserOnline(activeUserId, socket.id);
             await broadcastOnlineUsers();
         }
     });
 
     socket.on('disconnect', () => {
-        let disconnectedUserId = socket.userId;
-        if (!disconnectedUserId) {
-            for (const userId in onlineUsers) {
-                if (onlineUsers[userId] === socket.id) {
-                    disconnectedUserId = userId;
-                    break;
-                }
-            }
-        }
-        if (disconnectedUserId) {
-            markUserOffline(disconnectedUserId, socket.id).then(broadcastOnlineUsers);
-        }
+        markUserOffline(activeUserId, socket.id).then(broadcastOnlineUsers);
     });
 
-    socket.on('markMessagesSeen', async ({ senderId, receiverId }) => {
+    socket.on('markMessagesSeen', async ({ receiverId }) => {
         try {
-            const actualSenderId = socket.userId || senderId;
             const conversation = await Conversation.findOne({
-                participants: { $all: [actualSenderId, receiverId] }
+                participants: { $all: [activeUserId, receiverId] }
             });
             if (conversation) {
                 await Message.updateMany(
@@ -209,7 +191,7 @@ io.on('connection', (socket) => {
                     { $set: { seen: true } }
                 );
                 if (receiverId) {
-                    io.to(String(receiverId)).emit('messagesSeenBulk', { seenBy: actualSenderId });
+                    io.to(String(receiverId)).emit('messagesSeenBulk', { seenBy: activeUserId });
                 }
             }
         } catch (error) {
@@ -217,25 +199,22 @@ io.on('connection', (socket) => {
         }
     });
 
-    socket.on('sendMessage', async ({ senderId, receiverId, content, messageType, fileUrl, fileName, publicId }, callback) => {
+    socket.on('sendMessage', async ({ receiverId, content, messageType, fileUrl, fileName, publicId }, callback) => {
         try {
-            // Force senderId to be the authenticated socket user ID if present
-            const actualSenderId = socket.userId || senderId;
-
             let conversation = await Conversation.findOne({
-                participants: { $all: [actualSenderId, receiverId] }
+                participants: { $all: [activeUserId, receiverId] }
             });
             
             if (!conversation) {
                 conversation = await Conversation({
-                    participants: [actualSenderId, receiverId]
+                    participants: [activeUserId, receiverId]
                 });
                 await conversation.save();
             }
             
             const newMessage = new Message({
                 conversationId: conversation._id,
-                sender: actualSenderId,
+                sender: activeUserId,
                 content: content,
                 messageType: messageType || 'text',
                 fileUrl: fileUrl,
@@ -258,11 +237,10 @@ io.on('connection', (socket) => {
     });
 
     // WebRTC Signaling Events
-    socket.on('callUser', ({ userToCall, signalData, from, name, callType }) => {
-        const actualFrom = socket.userId || from;
-        console.log(`--> [Socket] callUser received. From: ${actualFrom}, To: ${userToCall}, Type: ${callType}`);
+    socket.on('callUser', ({ userToCall, signalData, name, callType }) => {
+        console.log(`--> [Socket] callUser received. From: ${activeUserId}, To: ${userToCall}, Type: ${callType}`);
         if (userToCall) {
-            io.to(String(userToCall)).emit("callUser", { signal: signalData, from: actualFrom, name, callType });
+            io.to(String(userToCall)).emit("callUser", { signal: signalData, from: activeUserId, name, callType });
         } else {
             console.log(`--> [Socket] ERROR: callUser failed. Receiver is unavailable.`);
         }

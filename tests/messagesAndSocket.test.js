@@ -145,4 +145,16 @@ describe('Messages API & Socket.IO Real-Time Events', () => {
       bobSocket.disconnect();
     }
   });
+
+  test('Socket.IO rejects unauthenticated connections', async () => {
+    const unauthSocket = Client(baseUrl);
+    try {
+      const err = await new Promise((resolve) => {
+        unauthSocket.on('connect_error', resolve);
+      });
+      expect(err.message).toMatch(/Unauthorized/i);
+    } finally {
+      unauthSocket.disconnect();
+    }
+  });
 });

@@ -320,3 +320,30 @@ The server uses Socket.io to manage live message delivery, online visibility sta
     *   Added `initRedisAdapter()` to connect Socket.IO to Redis Pub/Sub when `process.env.REDIS_URL` is configured, with automatic fallback to the in-memory adapter when `REDIS_URL` is omitted or unavailable.
     *   Switched socket delivery (`newMessage`, `userTyping`, `userStopTyping`, `messagesSeenBulk`, `messageDeleted`, and WebRTC signaling events) from local `socket.id` lookups to user-specific Socket.IO rooms (`socket.join(String(userId))` + `io.to(String(receiverId)).emit(...)`) so events route across multiple server instances.
     *   Backed `onlineUsers` (`socketmate:online_users` Redis Set) and `heartbeats` (`socketmate:heartbeats` Redis Hash) with Redis when connected, while keeping an in-memory fallback.
+
+
+---
+
+## Security Hardening
+
+### Strict Socket.IO Auth & CORS
+*   **Authentication (`chatServer/socket/socket.js`)**: `io.use` now strictly requires a valid JWT and rejects unauthenticated or invalid connections with `Unauthorized`. Removed all client-supplied ID fallbacks (`socket.userId || senderId`), enforcing `socket.userId` across all messaging, presence, and WebRTC signaling events.
+*   **CORS (`chatServer/config/cors.js`, `chatServer/socket/socket.js`, `chatServer/index.js`)**: Replaced `origin: '*'` on Socket.IO with the shared `ALLOWED_ORIGINS` whitelist (configurable via `CLIENT_URLS` env var).
+
+### API Protection (`helmet`, `express-rate-limit`, `zod`)
+*   **HTTP Security Headers (`chatServer/index.js`)**: Added `helmet()` middleware.
+*   **Rate Limiting (`chatServer/middleware/rateLimiter.js`)**: Applied `authEmailLimiter` (20 req / 15 min) on `/chat/user/register` and `/chat/user/forgot-verify`, and `messageUploadLimiter` (60 req / min) on `/chat/message/send/:receiverId` and `/chat/message/upload`.
+*   **Input Validation (`chatServer/middleware/validate.js`)**: Added Zod schemas (`registerSchema`, `loginSchema`, `forgotPasswordSchema`, `sendMessageSchema`) to validate payloads and block malformed or NoSQL-injection inputs before database queries.
+*   **Tests**: Added security tests in `tests/authAndUsers.test.js` (Zod NoSQL injection rejection + Helmet headers) and `tests/messagesAndSocket.test.js` (unauthenticated Socket.IO rejection).
+
+
+### `httpOnly` Cookie Auth & Refresh Tokens
+*   **Backend (`chatServer`)**:
+    *   Added `cookie-parser` middleware in `index.js`, `RefreshToken` schema (`models/RefreshToken.js`) with a MongoDB TTL index on `expiresAt`, and token/cookie helpers in `utils/authTokens.js`.
+    *   Updated `Login` (`controllers/authController.js`) to issue a 15-minute `accessToken` and 7-day `refreshToken` as `httpOnly` cookies (`SameSite=None; Secure` in production, `SameSite=Lax` in dev/test).
+    *   Added `POST /chat/user/refresh` (rotates refresh token & issues fresh access token) and `POST /chat/user/logout` (revokes refresh token in MongoDB & clears cookies).
+    *   Updated `verifyUser` (`middleware/verifyUser.js`) and Socket.IO `io.use` (`socket/socket.js`) to read `accessToken` from `httpOnly` cookies (with Bearer fallback for API/test clients).
+*   **Frontend (`chatFront`)**:
+    *   Configured `axios.defaults.withCredentials = true` and a 401 auto-refresh response interceptor in `src/main.jsx`.
+    *   Updated `src/App.jsx` (`withCredentials: true`, `autoConnect: false`), `src/pages/Home.jsx`, `src/pages/Chat.jsx`, `src/components/Sidebar.jsx`, and `src/components/SettingsModal.jsx` to authenticate via `httpOnly` cookies instead of storing `chat-token` in `localStorage`.
+*   **Tests**: Added cookie auth, refresh rotation, and logout revocation test in `chatServer/tests/authAndUsers.test.js`.
