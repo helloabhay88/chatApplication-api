@@ -71,6 +71,40 @@ describe('Messages API & Socket.IO Real-Time Events', () => {
     expect(deleteRes.status).toBe(200);
   });
 
+  test('cursor-based pagination returns older messages without duplicates when new messages arrive', async () => {
+    const alice = await registerAndLogin('Alice', 'alice@cursor.com');
+    const bob = await registerAndLogin('Bob', 'bob@cursor.com');
+
+    for (let i = 1; i <= 4; i++) {
+      await request(app)
+        .post(`/chat/message/send/${bob.userId}`)
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({ content: `Msg ${i}` });
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    // Initial fetch gets latest 2: Msg 3, Msg 4
+    const page1 = await request(app)
+      .get(`/chat/message/read/${bob.userId}?limit=2`)
+      .set('Authorization', `Bearer ${alice.token}`);
+    expect(page1.status).toBe(200);
+    expect(page1.body.map((m) => m.content)).toEqual(['Msg 3', 'Msg 4']);
+
+    // New message arrives live while user is reading
+    await request(app)
+      .post(`/chat/message/send/${bob.userId}`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ content: 'Msg 5' });
+
+    // Scrolling up with `before` cursor still returns Msg 1, Msg 2 (zero duplicates!)
+    const oldestCursor = page1.body[0].createdAt;
+    const page2 = await request(app)
+      .get(`/chat/message/read/${bob.userId}?before=${encodeURIComponent(oldestCursor)}&limit=2`)
+      .set('Authorization', `Bearer ${alice.token}`);
+    expect(page2.status).toBe(200);
+    expect(page2.body.map((m) => m.content)).toEqual(['Msg 1', 'Msg 2']);
+  });
+
   test('Socket.IO delivers sendMessage and typing events to authenticated recipient', async () => {
     const alice = await registerAndLogin('Alice', 'alice@socket.com');
     const bob = await registerAndLogin('Bob', 'bob@socket.com');

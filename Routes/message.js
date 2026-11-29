@@ -35,7 +35,7 @@ router.get('/read/:receiverId', verifyUser, async (req, res) => {
     try {
         const { receiverId } = req.params;
         const senderId = req.user._id;
-        const { skip, limit } = req.query; // Destructure skip and limit from query parameters
+        const { before, skip, limit } = req.query;
 
         const conversation = await Conversation.findOne({
             participants: { $all: [senderId, receiverId] }
@@ -45,11 +45,17 @@ router.get('/read/:receiverId', verifyUser, async (req, res) => {
             return res.status(404).json({ message: "Conversation not found" });
         }
 
-        const messages = await Message.find({
-            conversationId: conversation._id,
-        })
+        const query = { conversationId: conversation._id };
+        if (before) {
+            const beforeDate = new Date(before);
+            if (!Number.isNaN(beforeDate.getTime())) {
+                query.createdAt = { $lt: beforeDate };
+            }
+        }
+
+        const messages = await Message.find(query)
             .sort({ createdAt: -1 }) // Sort by most recent first
-            .skip(parseInt(skip) || 0) // Skip a number of messages
+            .skip(!before && skip ? parseInt(skip) : 0) // Fallback only when cursor is omitted
             .limit(parseInt(limit) || 50); // Limit the number of messages to fetch
 
         return res.status(200).json(messages.reverse()); // Reverse to show oldest first on frontend

@@ -245,3 +245,70 @@ The server uses Socket.io to manage live message delivery, online visibility sta
 *   `answerCall`: Transmits call acceptance state back to the initiating peer.
 *   `iceCandidate`: Negotiates routing connections for WebRTC peer streams.
 *   `endCall`: Triggers connection closing and resets media overlay status.
+
+
+---
+
+## Automated Testing & CI/CD
+
+### Backend Testing (`chatServer`)
+*   **Framework**: Jest + Supertest + `mongodb-memory-server` + `socket.io-client` (`cross-env` for cross-platform ESM execution).
+*   **Configuration**: `chatServer/jest.config.js` (targets `**/tests/**/*.test.js` with `NODE_ENV=test` so `index.js` exports `{ app, server }` without auto-binding a port).
+*   **Test Suites**:
+    *   `tests/authAndUsers.test.js`: Verifies user registration & duplicate rejection, password hashing, login JWT + 429 brute-force lockout after 3 failed attempts, and `/chat/users` auth + OWASP field projection (`email`/`password` excluded).
+    *   `tests/messagesAndSocket.test.js`: Verifies message send/pagination, ownership enforcement on `DELETE /chat/message/delete/:messageId` (`403` vs `200`), and authenticated Socket.IO `typing` + `sendMessage`/`newMessage` delivery.
+*   **Command**: `npm test` (inside `chatServer`).
+
+### Frontend Testing & Linting (`chatFront`)
+*   **Framework**: Vitest + React Testing Library + `@testing-library/jest-dom` + `@testing-library/user-event` + `happy-dom`.
+*   **Configuration**: `chatFront/vite.config.js` (`test.environment: 'happy-dom'`, `setupFiles: './src/tests/setup.js'`).
+*   **Test Suites**:
+    *   `src/tests/Sidebar.test.jsx`: Verifies user list search filtering and live unread badge increment/reset via mocked Socket.IO events.
+*   **Linting Cleanup**: Resolved 22 pre-existing ESLint `no-unused-vars` errors across `App.jsx`, `SettingsModal.jsx`, `Chat.jsx`, `ForgotPassword.jsx`, `Home.jsx`, and `ResetPassword.jsx`.
+*   **Commands**: `npm run lint`, `npm test`, `npm run build` (inside `chatFront`).
+
+### GitHub Actions CI
+*   **Backend CI**: `chatServer/.github/workflows/ci.yml` runs `npm ci` and `npm test` on pushes to `main`, `master`, `Testing`, `feature/**`, and Pull Requests.
+*   **Frontend CI**: `chatFront/.github/workflows/ci.yml` runs `npm ci`, `npm run lint`, `npm test`, and `npm run build` on pushes to `main`, `master`, `Testing`, `feature/**`, and Pull Requests.
+
+
+---
+
+## Automated Testing & CI/CD
+
+### Backend Testing (`chatServer`)
+*   **Framework**: Jest + Supertest + `mongodb-memory-server` + `socket.io-client` (`cross-env` for cross-platform ESM execution).
+*   **Configuration**: `chatServer/jest.config.js` (targets `**/tests/**/*.test.js` with `NODE_ENV=test` so `index.js` exports `{ app, server }` without auto-binding a port).
+*   **Test Suites**:
+    *   `tests/authAndUsers.test.js`: Verifies user registration & duplicate rejection, password hashing, login JWT + 429 brute-force lockout after 3 failed attempts, and `/chat/users` auth + OWASP field projection (`email`/`password` excluded).
+    *   `tests/messagesAndSocket.test.js`: Verifies message send/pagination, ownership enforcement on `DELETE /chat/message/delete/:messageId` (`403` vs `200`), and authenticated Socket.IO `typing` + `sendMessage`/`newMessage` delivery.
+*   **Command**: `npm test` (inside `chatServer`).
+
+### Frontend Testing & Linting (`chatFront`)
+*   **Framework**: Vitest + React Testing Library + `@testing-library/jest-dom` + `@testing-library/user-event` + `happy-dom`.
+*   **Configuration**: `chatFront/vite.config.js` (`test.environment: 'happy-dom'`, `setupFiles: './src/tests/setup.js'`).
+*   **Test Suites**:
+    *   `src/tests/Sidebar.test.jsx`: Verifies user list search filtering and live unread badge increment/reset via mocked Socket.IO events.
+*   **Linting Cleanup**: Resolved 22 pre-existing ESLint `no-unused-vars` errors across `App.jsx`, `SettingsModal.jsx`, `Chat.jsx`, `ForgotPassword.jsx`, `Home.jsx`, and `ResetPassword.jsx`.
+*   **Commands**: `npm run lint`, `npm test`, `npm run build` (inside `chatFront`).
+
+### GitHub Actions CI
+*   **Backend CI**: `chatServer/.github/workflows/ci.yml` runs `npm ci` and `npm test` on pushes to `main`, `master`, `Testing`, `feature/**`, and Pull Requests.
+*   **Frontend CI**: `chatFront/.github/workflows/ci.yml` runs `npm ci`, `npm run lint`, `npm test`, and `npm run build` on pushes to `main`, `master`, `Testing`, `feature/**`, and Pull Requests.
+
+
+---
+
+## Scalability & Database Performance
+
+### MongoDB Indexing
+*   **`chatServer/models/Message.js`**:
+    *   Added compound index `{ conversationId: 1, createdAt: -1 }` to optimize chat history and cursor-based pagination queries (eliminating collection scans and in-memory sorting).
+    *   Added compound index `{ conversationId: 1, sender: 1, seen: 1 }` to speed up unread message counts (`userController.js`) and `markMessagesSeen` updates.
+*   **`chatServer/models/Conversation.js`**:
+    *   Added index `{ participants: 1 }` to accelerate 1-on-1 conversation lookups.
+
+### Cursor-Based Pagination
+*   **Backend (`chatServer/Routes/message.js`)**: Updated `GET /chat/message/read/:receiverId` to accept `?before=<ISO timestamp>&limit=<number>` (`createdAt < beforeDate`), falling back to `skip` only when `before` is omitted.
+*   **Frontend (`chatFront/src/pages/Chat.jsx`)**: Updated `fetchMessages` and `IntersectionObserver` infinite scroll to pass the oldest visible message's `createdAt` timestamp as the `before` cursor instead of `skip`/`page`, preventing duplicate messages when new messages arrive live.
+*   **Tests (`chatServer/tests/messagesAndSocket.test.js`)**: Added integration test verifying cursor-based pagination returns older messages with zero duplicates even when new messages arrive mid-scroll.
