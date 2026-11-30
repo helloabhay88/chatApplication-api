@@ -347,3 +347,18 @@ The server uses Socket.io to manage live message delivery, online visibility sta
     *   Configured `axios.defaults.withCredentials = true` and a 401 auto-refresh response interceptor in `src/main.jsx`.
     *   Updated `src/App.jsx` (`withCredentials: true`, `autoConnect: false`), `src/pages/Home.jsx`, `src/pages/Chat.jsx`, `src/components/Sidebar.jsx`, and `src/components/SettingsModal.jsx` to authenticate via `httpOnly` cookies instead of storing `chat-token` in `localStorage`.
 *   **Tests**: Added cookie auth, refresh rotation, and logout revocation test in `chatServer/tests/authAndUsers.test.js`.
+
+
+---
+
+## End-to-End Encryption (E2EE)
+
+### Key Exchange & Encryption Flow
+*   **Client Crypto (`chatFront/src/utils/e2ee.js`)**: Uses the browser's built-in **Web Crypto API (`window.crypto.subtle`)** to generate an **ECDH P-256** key pair per user. Private keys remain strictly in browser `localStorage` (`e2ee_keys_<userId>`), while the public key is uploaded via `PUT /chat/user/public-key`.
+*   **Shared Secret & Message Encryption (`chatFront/src/pages/Chat.jsx`)**: When opening a conversation, both peers derive the same **AES-256-GCM** symmetric key from their own private key and the peer's public key. Outgoing text messages are encrypted client-side with a random 12-byte `iv` (`encrypted: true`), and decrypted client-side on receipt or history fetch. Older unencrypted messages remain readable.
+*   **Backend Storage (`chatServer`)**:
+    *   `models/user.js`: Added `publicKey` field (returned in `GET /chat/users`).
+    *   `models/Message.js`: Added `encrypted` (Boolean) and `iv` (String) fields.
+    *   `Routes/auth.js`, `controllers/authController.js`, `middleware/validate.js`: Added `PUT /chat/user/public-key` endpoint with Zod validation.
+    *   `socket/socket.js` & `Routes/message.js`: Persists and relays `encrypted` and `iv` without server-side access to plaintext.
+*   **Tests**: Added `chatServer/tests/messagesAndSocket.test.js` (public-key sync & encrypted Socket.IO relay) and `chatFront/src/tests/e2ee.test.js` (ECDH + AES-GCM round-trip & wrong-key fallback).

@@ -8,6 +8,8 @@ const messageSchema=new mongoose.Schema({
     fileUrl: { type: String },
     publicId: { type: String },
     fileName: { type: String },
+    encrypted: { type: Boolean, default: false },
+    iv: { type: String },
     seen: {type:Boolean,default:false}
 },{
     timestamps:true

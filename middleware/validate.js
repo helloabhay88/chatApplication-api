@@ -29,12 +29,18 @@ export const forgotPasswordSchema = z.object({
   email: z.string().trim().email('Invalid email address').max(150),
 });
 
+export const publicKeySchema = z.object({
+  publicKey: z.string().min(10, 'Invalid public key').max(2048, 'Public key too long'),
+});
+
 export const sendMessageSchema = z.object({
-  content: z.string().max(5000, 'Message too long').optional(),
+  content: z.string().max(10000, 'Message too long').optional(),
   messageType: z.enum(['text', 'image', 'file']).optional(),
   fileUrl: z.string().url('Invalid file URL').optional(),
   fileName: z.string().max(255).optional(),
   publicId: z.string().max(255).optional(),
+  encrypted: z.boolean().optional(),
+  iv: z.string().max(128).optional(),
 }).refine((data) => (data.content && data.content.trim().length > 0) || Boolean(data.fileUrl), {
   message: 'Message content or fileUrl is required',
 });

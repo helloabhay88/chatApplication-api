@@ -337,6 +337,17 @@ const verify = (req, res) => {
     return res.status(200).json({ message: 'success', user: req.user })
 }
 
+const updatePublicKey = async (req, res) => {
+    try {
+        const { publicKey } = req.body;
+        await userModel.findByIdAndUpdate(req.user._id, { $set: { publicKey } });
+        return res.status(200).json({ message: 'success' });
+    } catch (error) {
+        console.error("Error in updatePublicKey:", error);
+        return res.status(500).json({ message: "Server error" });
+    }
+};
+
 const refreshAccessToken = async (req, res) => {
     try {
         const refreshToken = req.cookies?.refreshToken;
@@ -383,4 +394,4 @@ const logoutUser = async (req, res) => {
     }
 };
 
-export { Register, Login, verify, refreshAccessToken, logoutUser, forgotPassword, resetPassword, changePassword, getCurrentUser, updateProfile }
+export { Register, Login, verify, updatePublicKey, refreshAccessToken, logoutUser, forgotPassword, resetPassword, changePassword, getCurrentUser, updateProfile }
