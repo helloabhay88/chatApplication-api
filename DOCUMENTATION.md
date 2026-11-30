@@ -353,12 +353,37 @@ The server uses Socket.io to manage live message delivery, online visibility sta
 
 ## End-to-End Encryption (E2EE)
 
-### Key Exchange & Encryption Flow
-*   **Client Crypto (`chatFront/src/utils/e2ee.js`)**: Uses the browser's built-in **Web Crypto API (`window.crypto.subtle`)** to generate an **ECDH P-256** key pair per user. Private keys remain strictly in browser `localStorage` (`e2ee_keys_<userId>`), while the public key is uploaded via `PUT /chat/user/public-key`.
-*   **Shared Secret & Message Encryption (`chatFront/src/pages/Chat.jsx`)**: When opening a conversation, both peers derive the same **AES-256-GCM** symmetric key from their own private key and the peer's public key. Outgoing text messages are encrypted client-side with a random 12-byte `iv` (`encrypted: true`), and decrypted client-side on receipt or history fetch. Older unencrypted messages remain readable.
-*   **Backend Storage (`chatServer`)**:
-    *   `models/user.js`: Added `publicKey` field (returned in `GET /chat/users`).
-    *   `models/Message.js`: Added `encrypted` (Boolean) and `iv` (String) fields.
-    *   `Routes/auth.js`, `controllers/authController.js`, `middleware/validate.js`: Added `PUT /chat/user/public-key` endpoint with Zod validation.
-    *   `socket/socket.js` & `Routes/message.js`: Persists and relays `encrypted` and `iv` without server-side access to plaintext.
-*   **Tests**: Added `chatServer/tests/messagesAndSocket.test.js` (public-key sync & encrypted Socket.IO relay) and `chatFront/src/tests/e2ee.test.js` (ECDH + AES-GCM round-trip & wrong-key fallback).
+### How It Works (Zero-Knowledge Text Messaging)
+Text messages are encrypted **client-side inside the browser** using the native **Web Crypto API (`window.crypto.subtle`)** before they ever touch the network, Socket.IO server, or MongoDB. Even with full database access, the server only sees Base64 ciphertext and a random Initialization Vector (`iv`).
+
+1. **Identity Key Pair Generation (`ensureIdentityKeys` in `chatFront/src/utils/e2ee.js`)**:
+   * When a user opens `/chat`, `Chat.jsx` calls `ensureIdentityKeys(userId, BASE_URL)`.
+   * If no key pair exists in browser `localStorage` under `e2ee_keys_<userId>`, the browser generates an **ECDH (Elliptic Curve Diffie-Hellman) `P-256`** key pair.
+   * The **Private Key** (JWK) stays **strictly in the user's browser** and is never transmitted to the backend.
+   * The **Public Key** (JWK JSON string) is uploaded to MongoDB via `PUT /chat/user/public-key` (`User.publicKey`) so peers can fetch it.
+
+2. **Shared Secret Derivation (`deriveSharedAesKey`)**:
+   * When User A opens a conversation with User B, User A's browser combines **User A's Private Key + User B's Public Key** using ECDH to derive a **256-bit AES-GCM** symmetric key.
+   * User B's browser combines **User B's Private Key + User A's Public Key** and arrives at the **exact same AES-256-GCM key** without ever transmitting the secret key over the network.
+   * **Lazy Public-Key Sync (`fetchPeerPublicKey`)**: If User A opened the chat *before* User B logged in and uploaded their `publicKey`, `selectedUser.publicKey` may initially be empty. Whenever `Chat.jsx` derives the shared key, fetches history, or receives an `encrypted: true` `newMessage` with no local shared key yet, it calls `fetchPeerPublicKey` (`GET /chat/users`) to pull the peer's latest `publicKey` and derive the AES key on the fly.
+
+3. **Encrypting Outgoing Messages (`encryptText`)**:
+   * Before emitting `sendMessage` in `Chat.jsx`, if the shared AES key is ready, the browser generates a fresh random **12-byte `iv`** (`window.crypto.getRandomValues`) and encrypts the plaintext into Base64 ciphertext.
+   * The sender's UI displays the plaintext immediately, while Socket.IO sends `{ content: ciphertext, iv, encrypted: true, messageType: 'text' }` to the server.
+   * When the server acknowledges `sendMessage`, `Chat.jsx` preserves the local plaintext in the sender's message list.
+
+4. **Decrypting Incoming & Historical Messages (`decryptText` & `decryptMessageList`)**:
+   * On receiving `newMessage` via Socket.IO or fetching paginated history via `GET /chat/message/read/:receiverId`, any message with `encrypted: true` and `iv` is decrypted in the browser using the derived AES-256-GCM key.
+   * **Backward Compatibility & Graceful Fallback**:
+     * Legacy/unencrypted messages (`encrypted: false` or no `iv`) are rendered directly as plain text.
+     * If a user clears browser storage or switches devices (generating a new ECDH key pair), older messages encrypted with the previous key gracefully display `"🔒 Encrypted with an earlier key"` instead of crashing.
+
+5. **Backend Support (`chatServer`)**:
+   * `models/user.js`: Added `publicKey` field (returned in `GET /chat/users`).
+   * `models/Message.js`: Added `encrypted` (Boolean) and `iv` (String) fields.
+   * `Routes/auth.js`, `controllers/authController.js`, `middleware/validate.js`: Added `PUT /chat/user/public-key` endpoint with Zod validation.
+   * `socket/socket.js` & `Routes/message.js`: Persists and relays `encrypted` and `iv` without server-side access to plaintext.
+
+6. **Tests**:
+   * `chatServer/tests/messagesAndSocket.test.js`: Verifies `PUT /chat/user/public-key`, `publicKey` exposure in `GET /chat/users`, and encrypted Socket.IO message persistence/relay.
+   * `chatFront/src/tests/e2ee.test.js`: Verifies ECDH key derivation + AES-GCM encrypt/decrypt round-trip between two peers and wrong-key fallback behavior.
