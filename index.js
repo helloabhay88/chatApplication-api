@@ -1,14 +1,19 @@
 import express from 'express'
 import cors from 'cors'
+import helmet from 'helmet'
+import cookieParser from 'cookie-parser'
 import connect from './db/connection.js'
 import dotenv from 'dotenv';
 import authRouter from './Routes/auth.js'
 import userRouter from './Routes/user.js'
 import messageRouter from './Routes/message.js'
 import { app, server, initRedisAdapter } from './socket/socket.js';
+import { ALLOWED_ORIGINS } from './config/cors.js';
 dotenv.config();
+app.use(helmet());
+app.use(cookieParser());
 app.use(cors({
-  origin: ['https://socketmate.vercel.app','http://localhost:5173'],
+  origin: ALLOWED_ORIGINS,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   credentials: true,
   allowedHeaders: ['Content-Type', 'Authorization'],

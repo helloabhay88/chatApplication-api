@@ -6,6 +6,8 @@ import { io } from '../socket/socket.js'
 import multer from 'multer';
 import { CloudinaryStorage } from 'multer-storage-cloudinary';
 import cloudinary from '../cloudinary.js';
+import { messageUploadLimiter } from '../middleware/rateLimiter.js';
+import { validateBody, sendMessageSchema } from '../middleware/validate.js';
 
 const attachmentStorage = new CloudinaryStorage({
     cloudinary: cloudinary,
@@ -65,7 +67,7 @@ router.get('/read/:receiverId', verifyUser, async (req, res) => {
     }
 });
 
-router.post('/send/:receiverId', verifyUser, async (req, res) => {
+router.post('/send/:receiverId', verifyUser, messageUploadLimiter, validateBody(sendMessageSchema), async (req, res) => {
     try {
         const { receiverId } = req.params;
         const senderId = req.user._id;
@@ -106,7 +108,7 @@ router.post('/send/:receiverId', verifyUser, async (req, res) => {
     }
 });
 
-router.post('/upload', verifyUser, uploadAttachment.single('file'), (req, res) => {
+router.post('/upload', verifyUser, messageUploadLimiter, uploadAttachment.single('file'), (req, res) => {
     try {
         if (!req.file) {
             return res.status(400).json({ message: "No file uploaded" });
