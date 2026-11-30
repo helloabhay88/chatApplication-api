@@ -199,7 +199,7 @@ io.on('connection', (socket) => {
         }
     });
 
-    socket.on('sendMessage', async ({ receiverId, content, messageType, fileUrl, fileName, publicId }, callback) => {
+    socket.on('sendMessage', async ({ receiverId, content, messageType, fileUrl, fileName, publicId, encrypted, iv }, callback) => {
         try {
             let conversation = await Conversation.findOne({
                 participants: { $all: [activeUserId, receiverId] }
@@ -220,6 +220,8 @@ io.on('connection', (socket) => {
                 fileUrl: fileUrl,
                 fileName: fileName,
                 publicId: publicId,
+                encrypted: Boolean(encrypted),
+                iv: iv,
                 createdAt: new Date()
             });
             

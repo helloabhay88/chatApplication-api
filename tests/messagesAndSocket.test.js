@@ -157,4 +157,58 @@ describe('Messages API & Socket.IO Real-Time Events', () => {
       unauthSocket.disconnect();
     }
   });
+
+  test('E2EE public-key endpoint and encrypted Socket.IO message relay', async () => {
+    const alice = await registerAndLogin('Alice', 'alice@e2ee.com');
+    const bob = await registerAndLogin('Bob', 'bob@e2ee.com');
+
+    const samplePubKey = JSON.stringify({ kty: 'EC', crv: 'P-256', x: 'abc123', y: 'def456' });
+    const pubRes = await request(app)
+      .put('/chat/user/public-key')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ publicKey: samplePubKey });
+    expect(pubRes.status).toBe(200);
+
+    const usersRes = await request(app)
+      .get('/chat/users')
+      .set('Authorization', `Bearer ${bob.token}`);
+    expect(usersRes.status).toBe(200);
+    const aliceEntry = usersRes.body.users.find((u) => u.name === 'Alice');
+    expect(aliceEntry.publicKey).toBe(samplePubKey);
+
+    const aliceSocket = Client(baseUrl, { auth: { token: alice.token } });
+    const bobSocket = Client(baseUrl, { auth: { token: bob.token } });
+    await Promise.all([
+      new Promise((res) => aliceSocket.on('connect', res)),
+      new Promise((res) => bobSocket.on('connect', res)),
+    ]);
+
+    try {
+      const msgPromise = new Promise((resolve) => {
+        bobSocket.on('newMessage', resolve);
+      });
+
+      const ack = await new Promise((resolve) => {
+        aliceSocket.emit(
+          'sendMessage',
+          {
+            receiverId: bob.userId,
+            content: 'cipherBase64Payload==',
+            iv: 'ivBase64==',
+            encrypted: true,
+          },
+          resolve
+        );
+      });
+
+      expect(ack.success).toBe(true);
+      const received = await msgPromise;
+      expect(received.encrypted).toBe(true);
+      expect(received.iv).toBe('ivBase64==');
+      expect(received.content).toBe('cipherBase64Payload==');
+    } finally {
+      aliceSocket.disconnect();
+      bobSocket.disconnect();
+    }
+  });
 });

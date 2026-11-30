@@ -71,7 +71,7 @@ router.post('/send/:receiverId', verifyUser, messageUploadLimiter, validateBody(
     try {
         const { receiverId } = req.params;
         const senderId = req.user._id;
-        const { content, messageType, fileUrl, fileName, publicId } = req.body;
+        const { content, messageType, fileUrl, fileName, publicId, encrypted, iv } = req.body;
         
         let conversation = await Conversation.findOne({
             participants: { $all: [senderId, receiverId] }
@@ -92,6 +92,8 @@ router.post('/send/:receiverId', verifyUser, messageUploadLimiter, validateBody(
             fileUrl: fileUrl,
             publicId: publicId,
             fileName: fileName,
+            encrypted: Boolean(encrypted),
+            iv: iv,
             createdAt: new Date()
         });
         if (receiverId) {
